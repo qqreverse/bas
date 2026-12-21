@@ -3,14 +3,46 @@
 <head>
   <meta charset="UTF-8">
   <link rel="icon" href="data:,">
-  <title>MemoryCache NetworkAgent Probe</title>
+  <title>V8 StackTraceLimit & Module Probes</title>
 </head>
 <body>
-  <pre id="out">[PROBES]</pre>
+  <pre id="out">[V8 / MODULE PROBES]</pre>
   <script>
     const log = m => out.textContent += '\n' + m;
 
-    // 1. Синхронный однострочник (sourceURL)
+    // 1. V8 Error.stackTraceLimit = 0 + Error.prepareStackTrace (проверка обхода лимита инспектором)
+    (() => {
+      const oldLimit = Error.stackTraceLimit;
+      const oldPrep = Error.prepareStackTrace;
+      let framesLen = -1;
+
+      Error.stackTraceLimit = 0;
+      Error.prepareStackTrace = (_, frames) => {
+        framesLen = frames.length;
+        return '';
+      };
+
+      new Error().stack;
+
+      Error.stackTraceLimit = oldLimit;
+      Error.prepareStackTrace = oldPrep;
+      log(`1. stackTraceLimit=0 frames.length: ${framesLen} -> isCDP=${framesLen > 0}`);
+    })();
+
+    // 2. ModuleScript (отдельная ветка компиляции ModulatorImplBase) с пустым //# sourceURL=
+    (() => {
+      const s = document.createElement('script');
+      s.type = 'module';
+      s.textContent = 'throw 1//# sourceURL=';
+      window.when?.('error').take(1).subscribe(e => {
+        e.preventDefault();
+        log(`2. ModuleScript //# sourceURL=: filename="${e.filename}" -> isCDP=${!e.filename}`);
+      });
+      document.head.append(s);
+      s.remove();
+    })();
+
+    // 3. Эталонный Sync isBot() [sourceURL]
     const isBot = (r, s = document.createElement("script")) => (
       onerror = (_, u) => (r = !u, !0),
       s.text = "throw 1//# sourceURL=",
@@ -18,40 +50,7 @@
       s.remove(),
       r
     );
-    log('1. Sync isBot() [sourceURL]: ' + isBot());
-
-    // 2. Issue #40847863: MemoryCache transferSize (собираем URL по частям)
-    (async () => {
-      const cdnUrl = [
-        'https://',
-        'cdn.jsdelivr.net',
-        '/npm/vue@3.4.21/dist/',
-        'vue.global.prod.js'
-      ].join('');
-
-      const loadScript = () => new Promise(res => {
-        const sc = document.createElement('script');
-        sc.src = cdnUrl;
-        sc.onload = () => res(true);
-        sc.onerror = () => res(false);
-        document.head.append(sc);
-      });
-
-      if (!(await loadScript())) return log('2. CDN скрипт не загрузился');
-      
-      performance.clearResourceTimings();
-
-      // Повторная вставка <script> с тем же src гарантированно бьёт в MemoryCache (RAM)
-      await loadScript();
-
-      const entry = performance.getEntriesByName(cdnUrl).pop();
-      log('2. Issue #40847863 (MemoryCache): ' + JSON.stringify({
-        transferSize: entry?.transferSize,
-        encodedBodySize: entry?.encodedBodySize,
-        durationMs: entry ? +entry.duration.toFixed(2) : null,
-        isNetworkAgentActive: entry ? (entry.transferSize > 0 && entry.encodedBodySize > 0) : false
-      }, null, 2));
-    })();
+    log('3. Baseline Sync isBot(): ' + isBot());
   </script>
 </body>
 </html>
