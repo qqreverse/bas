@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <link rel="icon" href="data:,">
-  <title>Next-Gen Non-ErrorEvent Probes</title>
+  <title>MemoryCache NetworkAgent Probe</title>
 </head>
 <body>
   <pre id="out">[PROBES]</pre>
   <script>
     const log = m => out.textContent += '\n' + m;
 
-    // 1. Синхронный однострочник isBot() (без async/Promise/setTimeout, глушит ошибку в консоли)
+    // 1. Синхронный однострочник (sourceURL)
     const isBot = (r, s = document.createElement("script")) => (
       onerror = (_, u) => (r = !u, !0),
       s.text = "throw 1//# sourceURL=",
@@ -20,19 +20,15 @@
     );
     log('1. Sync isBot() [sourceURL]: ' + isBot());
 
-    // 2. Проверка new Error().stack внутри //# sourceURL= (вообще без throw и ErrorEvent!)
-    (() => {
-      const s = document.createElement('script');
-      s.textContent = 'window.__rawStack = new Error().stack//# sourceURL=';
-      document.head.append(s);
-      s.remove();
-      log('2. Raw stack (no throw): ' + JSON.stringify(window.__rawStack));
-    })();
-
-    // 3. Issue #40847863: Реальный HTTP MemoryCache через <script> (проверка Network.enable / Fetch.enable)
-    // Загружаем легкий скрипт с публичного CDN с долгим Cache-Control дважды
+    // 2. Issue #40847863: MemoryCache transferSize (собираем URL по частям)
     (async () => {
-      const cdnUrl = 'https://cloudflare.com';
+      const cdnUrl = [
+        'https://',
+        'cdn.jsdelivr.net',
+        '/npm/vue@3.4.21/dist/',
+        'vue.global.prod.js'
+      ].join('');
+
       const loadScript = () => new Promise(res => {
         const sc = document.createElement('script');
         sc.src = cdnUrl;
@@ -41,18 +37,20 @@
         document.head.append(sc);
       });
 
-      if (!(await loadScript())) return log('3. CDN недоступен (оффлайн)');
+      if (!(await loadScript())) return log('2. CDN скрипт не загрузился');
+      
       performance.clearResourceTimings();
 
-      // Второй раз отдается строго из MemoryCache (RAM)
+      // Повторная вставка <script> с тем же src гарантированно бьёт в MemoryCache (RAM)
       await loadScript();
+
       const entry = performance.getEntriesByName(cdnUrl).pop();
-      log('3. Issue #40847863 (MemoryCache): ' + JSON.stringify({
+      log('2. Issue #40847863 (MemoryCache): ' + JSON.stringify({
         transferSize: entry?.transferSize,
         encodedBodySize: entry?.encodedBodySize,
-        duration: entry ? +entry.duration.toFixed(2) : null,
-        isCDP: entry ? (entry.transferSize > 0 && entry.encodedBodySize > 0) : false
-      }));
+        durationMs: entry ? +entry.duration.toFixed(2) : null,
+        isNetworkAgentActive: entry ? (entry.transferSize > 0 && entry.encodedBodySize > 0) : false
+      }, null, 2));
     })();
   </script>
 </body>
